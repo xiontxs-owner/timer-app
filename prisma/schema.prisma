@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  timers       Timer[]
+}
+
+model Timer {
+  id           String      @id @default(cuid())
+  name         String
+  repetitions  Int         @default(1)
+  userId       String
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  steps        TimerStep[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([userId])
+}
+
+model TimerStep {
+  id        String @id @default(cuid())
+  name      String
+  duration  Int // seconds
+  order     Int
+  timerId   String
+  timer     Timer  @relation(fields: [timerId], references: [id], onDelete: Cascade)
+
+  @@index([timerId])
+}

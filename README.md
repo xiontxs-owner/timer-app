@@ -1,36 +1,77 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PulseTimers
 
-## Getting Started
+Aplicación web de **timers personalizados** con usuarios, pasos, repeticiones y ejecución a pantalla completa.
 
-First, run the development server:
+## Características
+
+- Registro e inicio de sesión con correo y contraseña
+- Cada usuario solo ve y gestiona **sus propios** timers
+- Crear / editar / eliminar timers con:
+  - Nombre
+  - Pasos (nombre + minutos/segundos)
+  - Número de repeticiones (rondas)
+- Pantalla de ejecución con:
+  - Nombre del paso actual
+  - Cuenta regresiva grande
+  - Indicador de ronda
+  - Iniciar, Pausar, Reiniciar y Siguiente paso
+  - Avance automático al terminar un paso o una ronda
+  - Mensaje final «¡Timer completado!»
+- Guardado permanente en SQLite con Prisma
+- Diseño moderno, limpio y responsive
+
+## Stack
+
+- **Next.js 16** (App Router) + TypeScript
+- **Tailwind CSS 4**
+- **Prisma 6** + SQLite
+- **JWT** en cookie httpOnly (`jose`) + **bcryptjs**
+
+## Requisitos
+
+- Node.js 18+ (recomendado 20 o 22)
+
+## Instalación
 
 ```bash
+cd timer-app
+npm install
+cp .env.example .env
+# Edita AUTH_SECRET en .env si lo deseas
+npx prisma migrate dev
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Abre [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Comando | Descripción |
+|--------|-------------|
+| `npm run dev` | Servidor de desarrollo |
+| `npm run build` | Build de producción |
+| `npm start` | Servidor de producción |
+| `npx prisma studio` | Explorar la base de datos |
+| `npx prisma migrate dev` | Aplicar migraciones |
 
-## Learn More
+## Páginas
 
-To learn more about Next.js, take a look at the following resources:
+| Ruta | Descripción |
+|------|-------------|
+| `/register` | Registro |
+| `/login` | Inicio de sesión |
+| `/timers` | Lista «Mis Timers» |
+| `/timers/new` | Crear timer |
+| `/timers/[id]` | Editar timer |
+| `/timers/[id]/run` | Ejecutar timer |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Seguridad
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Las contraseñas se guardan con hash bcrypt
+- La sesión usa JWT firmado en cookie `httpOnly`
+- Las consultas de timers siempre filtran por `userId` del usuario autenticado
+- El middleware protege rutas privadas
 
-## Deploy on Vercel
+## Base de datos
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Por defecto se usa SQLite en `prisma/dev.db` (según `DATABASE_URL` en `.env`). Los datos persisten entre reinicios del servidor.
