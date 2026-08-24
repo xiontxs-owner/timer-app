@@ -3,6 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { playLongBeep, playShortBeep, unlockAudio } from "@/lib/beep";
+import {
+  DEFAULT_SOUND_STYLE,
+  DEFAULT_START_BEEP,
+  normalizeStartBeep,
+  type SoundId,
+  type StartBeepType,
+} from "@/lib/sounds";
 import { formatTime } from "@/lib/validations";
 
 export type RunnableTimer = {
@@ -13,32 +20,74 @@ export type RunnableTimer = {
     id: string;
     name: string;
     duration: number;
-    order: number;
+    position?: number;
+    order?: number;
+    startBeep?: StartBeepType | string;
   }[];
+};
+
+export type TimerSoundPrefs = {
+  /** Global sound style (classic, soft, …) for short + long beeps */
+  soundStyle: SoundId;
+  /** @deprecated kept for callers that still pass dual fields */
+  shortBeepSound?: SoundId;
+  longBeepSound?: SoundId;
 };
 
 type TimerRunnerProps = {
   timer: RunnableTimer;
+  soundPrefs?: TimerSoundPrefs;
 };
 
 type Phase = "ready" | "running" | "paused" | "completed";
 
-export function TimerRunner({ timer }: TimerRunnerProps) {
+function resolveStyle(prefs: TimerSoundPrefs): SoundId {
+  return prefs.soundStyle ?? prefs.shortBeepSound ?? DEFAULT_SOUND_STYLE;
+}
+
+export function TimerRunner({
+  timer,
+  soundPrefs = { soundStyle: DEFAULT_SOUND_STYLE },
+}: TimerRunnerProps) {
   const steps = useMemo(
-    () => [...timer.steps].sort((a, b) => a.order - b.order),
+    () =>
+      [...timer.steps]
+        .sort(
+          (a, b) =>
+            (a.position ?? a.order ?? 0) - (b.position ?? b.order ?? 0)
+        )
+        .map((s) => ({
+          ...s,
+          startBeep: normalizeStartBeep(s.startBeep, DEFAULT_START_BEEP),
+        })),
     [timer.steps]
   );
+
+  const roundDurationSec = useMemo(
+    () => steps.reduce((sum, step) => sum + step.duration, 0),
+    [steps]
+  );
+  const totalDurationSec = roundDurationSec * timer.repetitions;
 
   const [phase, setPhase] = useState<Phase>("ready");
   const [round, setRound] = useState(1);
   const [stepIndex, setStepIndex] = useState(0);
-  const [secondsLeft, setSecondsLeft] = useState(steps[0]?.duration ?? 0);
+  /** Sub-second remaining for current step (ms) */
+  const [msLeft, setMsLeft] = useState((steps[0]?.duration ?? 0) * 1000);
+  /** Continuous elapsed for the whole mission (ms) — used for smooth progress */
+  const [elapsedMs, setElapsedMs] = useState(0);
 
   const phaseRef = useRef(phase);
   const roundRef = useRef(round);
   const stepIndexRef = useRef(stepIndex);
-  const secondsLeftRef = useRef(secondsLeft);
+  const msLeftRef = useRef(msLeft);
+  const elapsedBaseRef = useRef(0); // elapsed at start of current step segment
+  const stepEndsAtRef = useRef<number | null>(null);
   const lastShortBeepAtRef = useRef<number | null>(null);
+  const soundStyleRef = useRef(resolveStyle(soundPrefs));
+  const sequenceListRef = useRef<HTMLDivElement>(null);
+  const activeChipRef = useRef<HTMLButtonElement | null>(null);
+  const displayAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -53,55 +102,87 @@ export function TimerRunner({ timer }: TimerRunnerProps) {
   }, [stepIndex]);
 
   useEffect(() => {
-    secondsLeftRef.current = secondsLeft;
-  }, [secondsLeft]);
+    msLeftRef.current = msLeft;
+  }, [msLeft]);
+
+  useEffect(() => {
+    soundStyleRef.current = resolveStyle(soundPrefs);
+  }, [soundPrefs]);
 
   const cueShortIfNeeded = useCallback((seconds: number) => {
     if (seconds < 1 || seconds > 3) return;
     if (lastShortBeepAtRef.current === seconds) return;
     lastShortBeepAtRef.current = seconds;
-    playShortBeep();
+    playShortBeep(soundStyleRef.current);
   }, []);
 
-  const cueStepChange = useCallback(() => {
-    lastShortBeepAtRef.current = null;
-    playLongBeep();
-  }, []);
-
-  const currentStep = steps[stepIndex];
-  const totalRounds = timer.repetitions;
-
-  const progress = useMemo(() => {
-    if (steps.length === 0 || !currentStep) return 0;
-    const completedSteps = (round - 1) * steps.length + stepIndex;
-    const totalSteps = totalRounds * steps.length;
-    const stepProgress =
-      currentStep.duration > 0
-        ? (currentStep.duration - secondsLeft) / currentStep.duration
-        : 0;
-    return (completedSteps + stepProgress) / totalSteps;
-  }, [currentStep, round, secondsLeft, stepIndex, steps.length, totalRounds]);
-
-  const goToPosition = useCallback(
-    (nextRound: number, nextStepIndex: number) => {
-      const duration = steps[nextStepIndex]?.duration ?? 0;
-      roundRef.current = nextRound;
-      stepIndexRef.current = nextStepIndex;
-      secondsLeftRef.current = duration;
-      setRound(nextRound);
-      setStepIndex(nextStepIndex);
-      setSecondsLeft(duration);
+  /** Long beep for the phase that is about to run (by step index) */
+  const cuePhaseStart = useCallback(
+    (stepIdx?: number) => {
+      lastShortBeepAtRef.current = null;
+      const idx = stepIdx ?? stepIndexRef.current;
+      const contour = steps[idx]?.startBeep ?? DEFAULT_START_BEEP;
+      playLongBeep(soundStyleRef.current, contour);
     },
     [steps]
   );
 
+  const cueMissionComplete = useCallback(() => {
+    lastShortBeepAtRef.current = null;
+    playLongBeep(soundStyleRef.current, "ascending");
+  }, []);
+
+  const currentStep = steps[stepIndex];
+  const totalRounds = timer.repetitions;
+  const secondsLeft = Math.max(0, Math.ceil(msLeft / 1000));
+
+  const completedBeforeStepMs = useMemo(() => {
+    let ms = 0;
+    for (let r = 1; r < round; r++) {
+      ms += roundDurationSec * 1000;
+    }
+    for (let i = 0; i < stepIndex; i++) {
+      ms += steps[i].duration * 1000;
+    }
+    return ms;
+  }, [round, roundDurationSec, stepIndex, steps]);
+
+  const goToPosition = useCallback(
+    (nextRound: number, nextStepIndex: number) => {
+      const durationSec = steps[nextStepIndex]?.duration ?? 0;
+      const durationMs = durationSec * 1000;
+
+      let base = 0;
+      for (let r = 1; r < nextRound; r++) base += roundDurationSec * 1000;
+      for (let i = 0; i < nextStepIndex; i++) base += steps[i].duration * 1000;
+
+      roundRef.current = nextRound;
+      stepIndexRef.current = nextStepIndex;
+      msLeftRef.current = durationMs;
+      elapsedBaseRef.current = base;
+      setRound(nextRound);
+      setStepIndex(nextStepIndex);
+      setMsLeft(durationMs);
+      setElapsedMs(base);
+
+      if (phaseRef.current === "running") {
+        stepEndsAtRef.current = performance.now() + durationMs;
+      } else {
+        stepEndsAtRef.current = null;
+      }
+    },
+    [roundDurationSec, steps]
+  );
+
   const completeTimer = useCallback(() => {
     phaseRef.current = "completed";
-    secondsLeftRef.current = 0;
+    msLeftRef.current = 0;
+    stepEndsAtRef.current = null;
     setPhase("completed");
-    setSecondsLeft(0);
-    cueStepChange();
-  }, [cueStepChange]);
+    setMsLeft(0);
+    setElapsedMs(totalDurationSec * 1000);
+    cueMissionComplete();
+  }, [cueMissionComplete, totalDurationSec]);
 
   const moveNext = useCallback(
     (auto = false) => {
@@ -117,75 +198,170 @@ export function TimerRunner({ timer }: TimerRunnerProps) {
         return;
       }
 
+      let nextRound = currentRound;
+      let nextStep = currentStepIndex + 1;
       if (isLastStep) {
-        goToPosition(currentRound + 1, 0);
-      } else {
-        goToPosition(currentRound, currentStepIndex + 1);
+        nextRound = currentRound + 1;
+        nextStep = 0;
       }
 
-      cueStepChange();
+      goToPosition(nextRound, nextStep);
+      cuePhaseStart(nextStep);
 
       if (!auto && phaseRef.current === "ready") {
         setPhase("paused");
       }
     },
-    [completeTimer, cueStepChange, goToPosition, steps.length, totalRounds]
+    [completeTimer, cuePhaseStart, goToPosition, steps.length, totalRounds]
   );
 
+  // Smooth rAF clock while running
   useEffect(() => {
     if (phase !== "running") return;
 
-    const id = window.setInterval(() => {
+    if (stepEndsAtRef.current === null) {
+      stepEndsAtRef.current = performance.now() + msLeftRef.current;
+    }
+
+    let frame = 0;
+    const tick = (now: number) => {
       if (phaseRef.current !== "running") return;
 
-      const next = secondsLeftRef.current - 1;
-      if (next <= 0) {
-        setSecondsLeft(0);
+      const endsAt = stepEndsAtRef.current ?? now;
+      const remaining = Math.max(0, endsAt - now);
+      msLeftRef.current = remaining;
+      setMsLeft(remaining);
+
+      const stepDur =
+        (steps[stepIndexRef.current]?.duration ?? 0) * 1000;
+      const intoStep = Math.min(stepDur, stepDur - remaining);
+      setElapsedMs(elapsedBaseRef.current + intoStep);
+
+      const sec = Math.ceil(remaining / 1000);
+      if (remaining > 0) {
+        cueShortIfNeeded(sec);
+      }
+
+      if (remaining <= 0) {
         moveNext(true);
+        frame = requestAnimationFrame(tick);
         return;
       }
 
-      setSecondsLeft(next);
-    }, 1000);
+      frame = requestAnimationFrame(tick);
+    };
 
-    return () => window.clearInterval(id);
-  }, [phase, moveNext]);
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [phase, moveNext, cueShortIfNeeded, steps]);
 
-  // Short beep on each of the last 3 seconds while running (3, 2, 1).
+  // Keep active phase chip aligned with the main countdown height
   useEffect(() => {
-    if (phase !== "running") return;
-    if (secondsLeft < 1 || secondsLeft > 3) return;
-    cueShortIfNeeded(secondsLeft);
-  }, [phase, secondsLeft, cueShortIfNeeded]);
+    const list = sequenceListRef.current;
+    const chip = activeChipRef.current;
+    if (!list || !chip) return;
+
+    const listRect = list.getBoundingClientRect();
+    const chipRect = chip.getBoundingClientRect();
+    const anchor = displayAnchorRef.current?.getBoundingClientRect();
+    const targetCenterY = anchor
+      ? anchor.top + anchor.height * 0.45
+      : listRect.top + listRect.height / 2;
+    const chipCenterY = chipRect.top + chipRect.height / 2;
+    const delta = chipCenterY - targetCenterY;
+    if (Math.abs(delta) > 4) {
+      list.scrollBy({ top: delta, behavior: "smooth" });
+    }
+  }, [stepIndex, phase]);
 
   async function handleStart() {
     if (phase === "completed") return;
     await unlockAudio();
-    if (secondsLeft <= 0 && currentStep) {
-      setSecondsLeft(currentStep.duration);
+    const fullMs = (currentStep?.duration ?? 0) * 1000;
+    const startingFresh =
+      phase === "ready" ||
+      (fullMs > 0 && Math.abs(msLeftRef.current - fullMs) < 40);
+
+    if (msLeft <= 0 && currentStep) {
+      const durationMs = currentStep.duration * 1000;
+      setMsLeft(durationMs);
+      msLeftRef.current = durationMs;
       lastShortBeepAtRef.current = null;
-    } else if (secondsLeft >= 1 && secondsLeft <= 3) {
-      // Allow the countdown cue again when resuming inside the final 3s
-      lastShortBeepAtRef.current = null;
+      stepEndsAtRef.current = performance.now() + durationMs;
+    } else {
+      if (secondsLeft >= 1 && secondsLeft <= 3) {
+        lastShortBeepAtRef.current = null;
+      }
+      stepEndsAtRef.current = performance.now() + msLeftRef.current;
+    }
+
+    if (startingFresh) {
+      cuePhaseStart(stepIndexRef.current);
     }
     setPhase("running");
   }
 
   function handlePause() {
     if (phase === "running") {
+      // freeze remaining
+      if (stepEndsAtRef.current !== null) {
+        const remaining = Math.max(0, stepEndsAtRef.current - performance.now());
+        setMsLeft(remaining);
+        msLeftRef.current = remaining;
+      }
+      stepEndsAtRef.current = null;
       setPhase("paused");
     }
   }
 
   function handleReset() {
     lastShortBeepAtRef.current = null;
+    stepEndsAtRef.current = null;
+    elapsedBaseRef.current = 0;
     setPhase("ready");
     goToPosition(1, 0);
+    setElapsedMs(0);
   }
 
   async function handleNext() {
     await unlockAudio();
+    // Advance elapsed base as if the current phase finished fully
+    let base = 0;
+    for (let r = 1; r < roundRef.current; r++) {
+      base += roundDurationSec * 1000;
+    }
+    for (let i = 0; i <= stepIndexRef.current; i++) {
+      base += (steps[i]?.duration ?? 0) * 1000;
+    }
+    elapsedBaseRef.current = base;
     moveNext(false);
+  }
+
+  async function handlePrevious() {
+    await unlockAudio();
+    if (phaseRef.current === "completed") return;
+
+    const currentStepIndex = stepIndexRef.current;
+    const currentRound = roundRef.current;
+
+    if (currentStepIndex > 0) {
+      const next = currentStepIndex - 1;
+      goToPosition(currentRound, next);
+      cuePhaseStart(next);
+      return;
+    }
+
+    if (currentRound > 1) {
+      const next = steps.length - 1;
+      goToPosition(currentRound - 1, next);
+      cuePhaseStart(next);
+      return;
+    }
+
+    // Already at first phase of first cycle: restart current phase
+    goToPosition(1, 0);
+    setElapsedMs(0);
+    cuePhaseStart(0);
   }
 
   if (!currentStep) {
@@ -234,28 +410,12 @@ export function TimerRunner({ timer }: TimerRunnerProps) {
   }
 
   const isLowTime = secondsLeft <= 5 && phase === "running";
-
-  // Next step within the full run (across rounds when needed)
-  const nextStepInfo = (() => {
-    if (stepIndex < steps.length - 1) {
-      return {
-        name: steps[stepIndex + 1].name,
-        indexLabel: `${stepIndex + 2}/${steps.length}`,
-        hint: `Ciclo ${round}`,
-      };
-    }
-    if (round < totalRounds) {
-      return {
-        name: steps[0].name,
-        indexLabel: `1/${steps.length}`,
-        hint: `Ciclo ${round + 1}`,
-      };
-    }
-    return null;
-  })();
+  const totalMs = Math.max(1, totalDurationSec * 1000);
+  const progressPct = Math.min(100, Math.max(0, (elapsedMs / totalMs) * 100));
+  const elapsedSec = Math.floor(elapsedMs / 1000);
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col fade-in px-4 pb-10 pt-4 sm:px-6">
+    <div className="mx-auto flex w-full max-w-6xl flex-col fade-in px-4 pb-10 pt-4 sm:px-6">
       <div className="mb-4 flex items-center justify-between gap-3">
         <div>
           <p className="eyebrow">En combate</p>
@@ -263,37 +423,38 @@ export function TimerRunner({ timer }: TimerRunnerProps) {
             {timer.name}
           </h1>
         </div>
-        <Link href="/timers" className="btn btn-ghost">
+        <Link href="/timers" className="btn btn-abort btn-lg">
           Abortar
         </Link>
       </div>
 
-      <div className="card timer-hud p-5 sm:p-10">
-        <div className="progress-track mb-6">
-          <div
-            className="progress-fill"
-            style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }}
-          />
+      <div className="card timer-hud p-5 sm:p-8">
+        <div className="mission-progress mb-6">
+          <div className="mission-progress-row">
+            <div className="mission-progress-track-wrap">
+              <div className="progress-track mission-progress-track">
+                <div
+                  className="progress-fill mission-progress-fill"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <div
+                className="mission-elapsed-label"
+                style={{
+                  left: `clamp(0%, calc(${progressPct}% - 0.5rem), calc(100% - 3.5rem))`,
+                }}
+              >
+                {formatTime(elapsedSec)}
+              </div>
+            </div>
+            <div className="mission-total-label" title="Duración total">
+              {formatTime(totalDurationSec)}
+            </div>
+          </div>
         </div>
 
-        <div className="mb-6 flex flex-wrap items-center justify-center gap-3 md:justify-start">
-          <span className="badge">
-            Ciclo {round}/{totalRounds}
-          </span>
-          <span className="badge">
-            Fase {stepIndex + 1}/{steps.length}
-          </span>
-          <span className={`badge ${phase === "running" ? "edge-live" : ""}`}>
-            {phase === "running"
-              ? "En marcha"
-              : phase === "paused"
-                ? "En espera"
-                : "Listo"}
-          </span>
-        </div>
-
-        <div className="hud-stage">
-          <div className="text-center md:text-left">
+        <div className="run-layout">
+          <div className="run-main" ref={displayAnchorRef}>
             <p
               className={`heading-mecha mb-3 text-xl tracking-[0.12em] sm:text-3xl ${
                 phase === "running" ? "animate-pulse-soft" : ""
@@ -311,100 +472,116 @@ export function TimerRunner({ timer }: TimerRunnerProps) {
               {formatTime(secondsLeft)}
             </p>
 
-            <p className="mt-4 text-sm uppercase tracking-[0.18em] text-muted sm:text-base">
-              Duración de fase · {formatTime(currentStep.duration)}
-            </p>
+            <div className="run-controls mt-8">
+              <button
+                type="button"
+                className="btn btn-warning btn-lg"
+                onClick={handleReset}
+              >
+                Reiniciar
+              </button>
+
+              {phase === "running" ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-lg"
+                  onClick={handlePause}
+                >
+                  Detener
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-lg"
+                  onClick={handleStart}
+                >
+                  Lanzar
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-phase-prev btn-lg"
+                onClick={handlePrevious}
+                aria-label="Fase anterior"
+                title="Fase anterior"
+              >
+                <span className="btn-phase-arrow" aria-hidden="true">
+                  ◂
+                </span>
+                <span className="btn-phase-label">Fase anterior</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-phase-next btn-lg"
+                onClick={handleNext}
+                aria-label="Fase siguiente"
+                title="Fase siguiente"
+              >
+                <span className="btn-phase-label">Fase siguiente</span>
+                <span className="btn-phase-arrow" aria-hidden="true">
+                  ▸
+                </span>
+              </button>
+            </div>
           </div>
 
-          <aside className="hud-rail" aria-label="Fases del protocolo">
-            <div className="hud-telemetry is-current">
-              <p className="hud-telemetry-label">Fase actual</p>
-              <p className="hud-telemetry-value">{currentStep.name}</p>
-              <p className="mt-2 text-xs uppercase tracking-[0.16em] text-metal">
-                {stepIndex + 1}/{steps.length} · Ciclo {round}
-              </p>
+          <aside className="run-sequence" aria-label="Fases">
+            <p className="eyebrow mb-2">Ciclos</p>
+            <div className="run-cycles-row mb-4" aria-label="Indicadores de ciclo">
+              {Array.from({ length: totalRounds }, (_, i) => {
+                const cycleNum = i + 1;
+                const done = cycleNum < round;
+                const active = cycleNum === round;
+                return (
+                  <span
+                    key={cycleNum}
+                    className={`chip run-cycle-chip ${
+                      active
+                        ? "chip-active"
+                        : done
+                          ? "chip-done"
+                          : "chip-idle"
+                    }`}
+                  >
+                    Ciclo {cycleNum}/{totalRounds}
+                  </span>
+                );
+              })}
             </div>
 
-            <div className="hud-telemetry is-next">
-              <p className="hud-telemetry-label">Siguiente fase</p>
-              {nextStepInfo ? (
-                <>
-                  <p className="hud-telemetry-value">{nextStepInfo.name}</p>
-                  <p className="mt-2 text-xs uppercase tracking-[0.16em] text-muted">
-                    {nextStepInfo.indexLabel} · {nextStepInfo.hint}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="hud-telemetry-value">Fin de asalto</p>
-                  <p className="mt-2 text-xs uppercase tracking-[0.16em] text-muted">
-                    Última fase
-                  </p>
-                </>
-              )}
+            <p className="eyebrow mb-3">Fases</p>
+            <div className="run-sequence-list" ref={sequenceListRef}>
+              {steps.map((step, index) => {
+                const active = index === stepIndex;
+                const done = index < stepIndex;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    ref={active ? activeChipRef : undefined}
+                    className={`chip run-sequence-chip ${
+                      active
+                        ? "chip-active"
+                        : done
+                          ? "chip-done"
+                          : "chip-idle"
+                    }`}
+                    tabIndex={-1}
+                  >
+                    <span className="run-sequence-index">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <span className="run-sequence-name">{step.name}</span>
+                    <span className="run-sequence-time">
+                      {formatTime(step.duration)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </aside>
-        </div>
-
-        <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {phase === "running" ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-lg col-span-2 sm:col-span-1"
-              onClick={handlePause}
-            >
-              Detener
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-lg col-span-2 sm:col-span-1"
-              onClick={handleStart}
-            >
-              Lanzar
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="btn btn-ghost btn-lg"
-            onClick={handleReset}
-          >
-            Reiniciar
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-success btn-lg col-span-2 sm:col-span-1"
-            onClick={handleNext}
-          >
-            Siguiente fase
-          </button>
-        </div>
-
-        <hr className="divider-mecha my-8" />
-
-        <div>
-          <p className="eyebrow mb-3">Secuencia del ciclo</p>
-          <div className="flex flex-wrap gap-2">
-            {steps.map((step, index) => {
-              const active = index === stepIndex;
-              return (
-                <span
-                  key={step.id}
-                  className={`chip ${
-                    active
-                      ? "chip-active"
-                      : index < stepIndex
-                        ? "chip-done"
-                        : "chip-idle"
-                  }`}
-                >
-                  {step.name}
-                </span>
-              );
-            })}
-          </div>
         </div>
       </div>
     </div>

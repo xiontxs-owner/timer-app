@@ -3,24 +3,33 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
+/// Perfil de la app. El id es el UUID de auth.users de Supabase (no se genera aquí).
+/// Las contraseñas viven en Supabase Auth, no en esta tabla.
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  name         String
-  passwordHash String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  timers       Timer[]
+  id             String   @id
+  email          String   @unique
+  name           String
+  shortBeepSound String   @default("classic")
+  longBeepSound  String   @default("classic")
+  uiTheme        String   @default("servicio")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  timers         Timer[]
 }
 
 model Timer {
   id           String      @id @default(cuid())
   name         String
   repetitions  Int         @default(1)
+  /// Visual theme for this protocol only. "default" = use interface theme from SISTEMAS.
+  theme        String      @default("default")
+  /// Manual arsenal order (drag-and-drop). Lower = earlier.
+  sortOrder    Int         @default(0)
   userId       String
   user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   steps        TimerStep[]
@@ -28,13 +37,17 @@ model Timer {
   updatedAt    DateTime    @updatedAt
 
   @@index([userId])
+  @@index([userId, sortOrder])
 }
 
 model TimerStep {
   id        String @id @default(cuid())
   name      String
   duration  Int // seconds
-  order     Int
+  /// Phase sequence within a protocol (DB column remains "order")
+  position  Int    @map("order")
+  /// Long beep contour when this phase starts: "ascending" | "descending"
+  startBeep String @default("ascending")
   timerId   String
   timer     Timer  @relation(fields: [timerId], references: [id], onDelete: Cascade)
 

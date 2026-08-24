@@ -1,7 +1,24 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { FormEvent, useMemo, useState } from "react";
+import {
+  FormEvent,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
+import {
+  DEFAULT_START_BEEP,
+  START_BEEP_OPTIONS,
+  type StartBeepType,
+} from "@/lib/sounds";
+import {
+  PROTOCOL_THEME_DEFAULT,
+  THEME_OPTIONS,
+  normalizeProtocolTheme,
+  type ProtocolTheme,
+} from "@/lib/theme";
 import {
   durationToParts,
   formatDurationLabel,
@@ -13,6 +30,7 @@ type StepState = {
   name: string;
   minutes: string;
   seconds: string;
+  startBeep: StartBeepType;
 };
 
 type TimerFormProps = {
@@ -21,7 +39,12 @@ type TimerFormProps = {
   initial?: {
     name: string;
     repetitions: number;
-    steps: { name: string; duration: number }[];
+    theme?: string | null;
+    steps: {
+      name: string;
+      duration: number;
+      startBeep?: StartBeepType | string;
+    }[];
   };
 };
 
@@ -31,7 +54,12 @@ function createStep(partial?: Partial<StepState>): StepState {
     name: partial?.name ?? "",
     minutes: partial?.minutes ?? "0",
     seconds: partial?.seconds ?? "30",
+    startBeep: partial?.startBeep ?? DEFAULT_START_BEEP,
   };
+}
+
+function normalizeStartBeep(value: unknown): StartBeepType {
+  return value === "descending" ? "descending" : "ascending";
 }
 
 export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
@@ -39,6 +67,9 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [repetitions, setRepetitions] = useState(
     String(initial?.repetitions ?? 1)
+  );
+  const [theme, setTheme] = useState<ProtocolTheme>(() =>
+    normalizeProtocolTheme(initial?.theme)
   );
   const [steps, setSteps] = useState<StepState[]>(() => {
     if (initial?.steps?.length) {
@@ -48,16 +79,30 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
           name: step.name,
           minutes: String(parts.minutes),
           seconds: String(parts.seconds),
+          startBeep: normalizeStartBeep(step.startBeep),
         });
       });
     }
     return [
-      createStep({ name: "Asalto", minutes: "0", seconds: "40" }),
-      createStep({ name: "Recuperación", minutes: "0", seconds: "20" }),
+      createStep({
+        name: "Asalto",
+        minutes: "0",
+        seconds: "40",
+        startBeep: "ascending",
+      }),
+      createStep({
+        name: "Recuperación",
+        minutes: "0",
+        seconds: "20",
+        startBeep: "descending",
+      }),
     ];
   });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const [overKey, setOverKey] = useState<string | null>(null);
+  const dragKeyRef = useRef<string | null>(null);
 
   const totalSeconds = useMemo(() => {
     const perRound = steps.reduce((sum, step) => {
@@ -82,6 +127,7 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
         name: `Fase ${current.length + 1}`,
         minutes: "0",
         seconds: "30",
+        startBeep: DEFAULT_START_BEEP,
       }),
     ]);
   }
@@ -92,16 +138,54 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
     );
   }
 
-  function moveStep(key: string, direction: -1 | 1) {
+  function reorder(fromKey: string, toKey: string) {
+    if (fromKey === toKey) return;
     setSteps((current) => {
-      const index = current.findIndex((step) => step.key === key);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= current.length) return current;
+      const from = current.findIndex((s) => s.key === fromKey);
+      const to = current.findIndex((s) => s.key === toKey);
+      if (from < 0 || to < 0) return current;
       const next = [...current];
-      const [item] = next.splice(index, 1);
-      next.splice(target, 0, item);
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item);
       return next;
     });
+  }
+
+  function handleDragStart(key: string, event: DragEvent) {
+    dragKeyRef.current = key;
+    setDragKey(key);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", key);
+    const row = (event.currentTarget as HTMLElement).closest("tr");
+    if (row) {
+      try {
+        event.dataTransfer.setDragImage(row, 24, 20);
+      } catch {
+        // some browsers may reject custom drag images
+      }
+    }
+  }
+
+  function handleDragEnd() {
+    dragKeyRef.current = null;
+    setDragKey(null);
+    setOverKey(null);
+  }
+
+  function handleDragOver(key: string, event: DragEvent) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (overKey !== key) setOverKey(key);
+  }
+
+  function handleDrop(key: string, event: DragEvent) {
+    event.preventDefault();
+    const from =
+      dragKeyRef.current || event.dataTransfer.getData("text/plain");
+    if (from) reorder(from, key);
+    setDragKey(null);
+    setOverKey(null);
+    dragKeyRef.current = null;
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -112,10 +196,12 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
     const payload: TimerFormInput = {
       name,
       repetitions: Number(repetitions),
+      theme,
       steps: steps.map((step) => ({
         name: step.name,
         minutes: Number(step.minutes) || 0,
         seconds: Number(step.seconds) || 0,
+        startBeep: step.startBeep,
       })),
     };
 
@@ -145,7 +231,7 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="mx-auto w-full max-w-3xl fade-in">
+    <form onSubmit={handleSubmit} className="mx-auto w-full max-w-5xl fade-in">
       <div className="card p-5 sm:p-8">
         <div className="mb-6">
           <p className="eyebrow">
@@ -155,15 +241,15 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
             {mode === "create" ? "Crear protocolo" : "Modificar protocolo"}
           </h1>
           <p className="mt-2 text-sm text-muted sm:text-base">
-            Configura el nombre de misión, las fases de combate y cuántas veces
-            se repetirá el asalto completo.
+            Nombre, tema visual, ciclos y fases. Arrastra las filas para
+            reordenar.
           </p>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="field sm:col-span-2">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="field sm:col-span-2 lg:col-span-1">
             <label className="label" htmlFor="timer-name">
-              Nombre de misión
+              Nombre del protocolo
             </label>
             <input
               id="timer-name"
@@ -173,6 +259,32 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
               placeholder="Ej: Tabata, Asalto Pulse…"
               required
             />
+          </div>
+
+          <div className="field">
+            <label className="label" htmlFor="protocol-theme">
+              Tema del protocolo
+            </label>
+            <select
+              id="protocol-theme"
+              className="input phases-select"
+              value={theme}
+              onChange={(e) =>
+                setTheme(normalizeProtocolTheme(e.target.value))
+              }
+            >
+              <option value={PROTOCOL_THEME_DEFAULT}>
+                Tema de la interfaz (general)
+              </option>
+              {THEME_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.title}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[0.7rem] leading-snug text-muted">
+              Solo aplica al desplegar esta misión. No cambia el tema de SISTEMAS.
+            </p>
           </div>
 
           <div className="field">
@@ -192,110 +304,150 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
           </div>
 
           <div className="field">
-            <label className="label">Tiempo total de misión</label>
-            <div className="card-inset flex h-[3.05rem] items-center px-4 font-semibold tracking-wide text-foreground">
+            <label className="label" htmlFor="total-protocol">
+              Tiempo total de protocolo
+            </label>
+            <div
+              id="total-protocol"
+              className="card-inset flex h-[3.05rem] items-center px-4 font-semibold tracking-wide text-foreground"
+            >
               {formatDurationLabel(totalSeconds)}
             </div>
           </div>
         </div>
 
-        <div className="mt-2">
-          <h2 className="heading-mecha mb-3 text-base tracking-[0.1em]">
-            Fases del protocolo
-          </h2>
+        <div className="mt-6">
+          <div className="mb-3 flex items-end justify-between gap-3">
+            <h2 className="heading-mecha text-base tracking-[0.1em]">
+              Fases del protocolo
+            </h2>
+            <p className="text-xs text-muted">
+              Arrastra ⋮⋮ para reordenar
+            </p>
+          </div>
 
-          <div className="space-y-3">
-            {steps.map((step, index) => (
-              <div key={step.key} className="card-inset p-4">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <span className="badge">Fase {index + 1}</span>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-ghost px-3 py-1.5 text-sm"
-                      onClick={() => moveStep(step.key, -1)}
-                      disabled={index === 0}
-                      aria-label="Subir fase"
+          <div className="phases-table-wrap">
+            <table className="phases-table">
+              <thead>
+                <tr>
+                  <th className="phases-col-handle" aria-label="Reordenar" />
+                  <th className="phases-col-name">Designación de fase</th>
+                  <th className="phases-col-num">Minutos</th>
+                  <th className="phases-col-num">Segundos</th>
+                  <th className="phases-col-beep">Pitido de inicio</th>
+                  <th className="phases-col-actions" aria-label="Eliminar" />
+                </tr>
+              </thead>
+              <tbody>
+                {steps.map((step, index) => {
+                  const isDragging = dragKey === step.key;
+                  const isOver = overKey === step.key && dragKey !== step.key;
+                  return (
+                    <tr
+                      key={step.key}
+                      className={`phases-row ${isDragging ? "is-dragging" : ""} ${
+                        isOver ? "is-drop-target" : ""
+                      }`}
+                      onDragOver={(e) => handleDragOver(step.key, e)}
+                      onDrop={(e) => handleDrop(step.key, e)}
+                      onDragLeave={() => {
+                        if (overKey === step.key) setOverKey(null);
+                      }}
                     >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost px-3 py-1.5 text-sm"
-                      onClick={() => moveStep(step.key, 1)}
-                      disabled={index === steps.length - 1}
-                      aria-label="Bajar fase"
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger px-3 py-1.5 text-sm"
-                      onClick={() => removeStep(step.key)}
-                      disabled={steps.length <= 1}
-                    >
-                      Descartar
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-[1.4fr_0.7fr_0.7fr]">
-                  <div>
-                    <label className="label" htmlFor={`step-name-${step.key}`}>
-                      Designación de fase
-                    </label>
-                    <input
-                      id={`step-name-${step.key}`}
-                      className="input"
-                      value={step.name}
-                      onChange={(e) =>
-                        updateStep(step.key, { name: e.target.value })
-                      }
-                      placeholder="Ej: Asalto, Recuperación…"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label
-                      className="label"
-                      htmlFor={`step-minutes-${step.key}`}
-                    >
-                      Minutos
-                    </label>
-                    <input
-                      id={`step-minutes-${step.key}`}
-                      type="number"
-                      min={0}
-                      max={999}
-                      className="input"
-                      value={step.minutes}
-                      onChange={(e) =>
-                        updateStep(step.key, { minutes: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label
-                      className="label"
-                      htmlFor={`step-seconds-${step.key}`}
-                    >
-                      Segundos
-                    </label>
-                    <input
-                      id={`step-seconds-${step.key}`}
-                      type="number"
-                      min={0}
-                      max={59}
-                      className="input"
-                      value={step.seconds}
-                      onChange={(e) =>
-                        updateStep(step.key, { seconds: e.target.value })
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
+                      <td className="phases-col-handle">
+                        <span
+                          className="phases-handle"
+                          role="button"
+                          tabIndex={0}
+                          draggable
+                          onDragStart={(e) => handleDragStart(step.key, e)}
+                          onDragEnd={handleDragEnd}
+                          title="Arrastrar para reordenar"
+                          aria-label={`Reordenar fase ${index + 1}`}
+                        >
+                          ⋮⋮
+                        </span>
+                      </td>
+                      <td className="phases-col-name">
+                        <input
+                          id={`step-name-${step.key}`}
+                          className="input phases-input"
+                          value={step.name}
+                          onChange={(e) =>
+                            updateStep(step.key, { name: e.target.value })
+                          }
+                          placeholder="Ej: Asalto…"
+                          required
+                          aria-label={`Designación de fase ${index + 1}`}
+                        />
+                      </td>
+                      <td className="phases-col-num">
+                        <input
+                          id={`step-minutes-${step.key}`}
+                          type="number"
+                          min={0}
+                          max={999}
+                          className="input phases-input phases-input-num"
+                          value={step.minutes}
+                          onChange={(e) =>
+                            updateStep(step.key, {
+                              minutes: e.target.value,
+                            })
+                          }
+                          aria-label={`Minutos fase ${index + 1}`}
+                        />
+                      </td>
+                      <td className="phases-col-num">
+                        <input
+                          id={`step-seconds-${step.key}`}
+                          type="number"
+                          min={0}
+                          max={59}
+                          className="input phases-input phases-input-num"
+                          value={step.seconds}
+                          onChange={(e) =>
+                            updateStep(step.key, {
+                              seconds: e.target.value,
+                            })
+                          }
+                          aria-label={`Segundos fase ${index + 1}`}
+                        />
+                      </td>
+                      <td className="phases-col-beep">
+                        <select
+                          className="input phases-input phases-select"
+                          value={step.startBeep}
+                          onChange={(e) =>
+                            updateStep(step.key, {
+                              startBeep: normalizeStartBeep(e.target.value),
+                            })
+                          }
+                          aria-label={`Pitido de inicio fase ${index + 1}`}
+                        >
+                          {START_BEEP_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.title}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="phases-col-actions">
+                        <button
+                          type="button"
+                          className="btn-icon-danger"
+                          onClick={() => removeStep(step.key)}
+                          disabled={steps.length <= 1}
+                          aria-label={`Eliminar fase ${index + 1}`}
+                          title="Eliminar fase"
+                        >
+                          <TrashIcon />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
 
           <button
@@ -332,5 +484,26 @@ export function TimerForm({ mode, timerId, initial }: TimerFormProps) {
         </div>
       </div>
     </form>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+      aria-hidden
+    >
+      <path d="M4 7h16" />
+      <path d="M9 7V5h6v2" />
+      <path d="M7 7l1 14h8l1-14" />
+      <path d="M10 11v6M14 11v6" />
+    </svg>
   );
 }

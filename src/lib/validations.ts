@@ -1,4 +1,15 @@
 import { z } from "zod";
+import {
+  DEFAULT_START_BEEP,
+  START_BEEP_TYPES,
+  type StartBeepType,
+} from "@/lib/sounds";
+import {
+  PROTOCOL_THEME_DEFAULT,
+  THEME_IDS,
+  normalizeProtocolTheme,
+  type ProtocolTheme,
+} from "@/lib/theme";
 
 export const registerSchema = z.object({
   name: z
@@ -26,7 +37,19 @@ export const timerStepSchema = z.object({
     .max(100, "Designación de fase demasiado larga"),
   minutes: z.coerce.number().int().min(0).max(999),
   seconds: z.coerce.number().int().min(0).max(59),
+  startBeep: z.preprocess(
+    (value) => {
+      if (value === "descending" || value === "ascending") return value;
+      return DEFAULT_START_BEEP;
+    },
+    z.enum(START_BEEP_TYPES)
+  ),
 });
+
+const PROTOCOL_THEME_VALUES = [
+  PROTOCOL_THEME_DEFAULT,
+  ...THEME_IDS,
+] as [ProtocolTheme, ...ProtocolTheme[]];
 
 export const timerSchema = z
   .object({
@@ -40,6 +63,10 @@ export const timerSchema = z
       .int()
       .min(1, "Debe haber al menos 1 ciclo de asalto")
       .max(999, "Máximo 999 ciclos"),
+    theme: z.preprocess(
+      (value) => normalizeProtocolTheme(value),
+      z.enum(PROTOCOL_THEME_VALUES)
+    ),
     steps: z
       .array(timerStepSchema)
       .min(1, "Añade al menos una fase")
@@ -61,12 +88,18 @@ export const timerSchema = z
 export type TimerFormInput = z.infer<typeof timerSchema>;
 
 export function stepsToDurations(
-  steps: { name: string; minutes: number; seconds: number }[]
+  steps: {
+    name: string;
+    minutes: number;
+    seconds: number;
+    startBeep?: StartBeepType;
+  }[]
 ) {
   return steps.map((step, index) => ({
     name: step.name.trim(),
     duration: step.minutes * 60 + step.seconds,
-    order: index,
+    position: index,
+    startBeep: step.startBeep ?? DEFAULT_START_BEEP,
   }));
 }
 
@@ -86,7 +119,7 @@ export function formatTime(totalSeconds: number) {
 export function formatDurationLabel(totalSeconds: number) {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  if (minutes === 0) return `${seconds}s`;
-  if (seconds === 0) return `${minutes}m`;
-  return `${minutes}m ${seconds}s`;
+  if (minutes === 0) return `${seconds} s`;
+  if (seconds === 0) return `${minutes} min`;
+  return `${minutes} min ${seconds} s`;
 }

@@ -1,5 +1,4 @@
 import { notFound, redirect } from "next/navigation";
-import { Navbar } from "@/components/Navbar";
 import { TimerForm } from "@/components/TimerForm";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -16,7 +15,7 @@ export default async function EditTimerPage({ params }: EditTimerPageProps) {
   const timer = await prisma.timer.findFirst({
     where: { id, userId: session.id },
     include: {
-      steps: { orderBy: { order: "asc" } },
+      steps: { orderBy: { position: "asc" } },
     },
   });
 
@@ -24,7 +23,6 @@ export default async function EditTimerPage({ params }: EditTimerPageProps) {
 
   return (
     <div className="min-h-screen">
-      <Navbar userName={session.name} />
       <main className="px-4 py-8 sm:px-6">
         <TimerForm
           mode="edit"
@@ -32,9 +30,11 @@ export default async function EditTimerPage({ params }: EditTimerPageProps) {
           initial={{
             name: timer.name,
             repetitions: timer.repetitions,
+            theme: timer.theme,
             steps: timer.steps.map((step) => ({
               name: step.name,
               duration: step.duration,
+              startBeep: step.startBeep,
             })),
           }}
         />

@@ -12,7 +12,7 @@ import {
 import {
   applyTheme,
   DEFAULT_THEME,
-  isTheme,
+  normalizeTheme,
   persistTheme,
   readStoredTheme,
   type Theme,
@@ -21,7 +21,6 @@ import {
 type ThemeContextValue = {
   theme: Theme;
   setTheme: (theme: Theme) => void;
-  toggleTheme: () => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -33,9 +32,7 @@ export function ThemeProvider({
   children: ReactNode;
   initialTheme?: Theme;
 }) {
-  const [theme, setThemeState] = useState<Theme>(
-    isTheme(initialTheme) ? initialTheme : DEFAULT_THEME
-  );
+  const [theme, setThemeState] = useState<Theme>(normalizeTheme(initialTheme));
 
   useEffect(() => {
     const stored = readStoredTheme();
@@ -44,19 +41,13 @@ export function ThemeProvider({
   }, []);
 
   const setTheme = useCallback((next: Theme) => {
-    setThemeState(next);
-    applyTheme(next);
-    persistTheme(next);
+    const normalized = normalizeTheme(next);
+    setThemeState(normalized);
+    applyTheme(normalized);
+    persistTheme(normalized);
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    setTheme(theme === "dark" ? "light" : "dark");
-  }, [setTheme, theme]);
-
-  const value = useMemo(
-    () => ({ theme, setTheme, toggleTheme }),
-    [theme, setTheme, toggleTheme]
-  );
+  const value = useMemo(() => ({ theme, setTheme }), [theme, setTheme]);
 
   return (
     <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>

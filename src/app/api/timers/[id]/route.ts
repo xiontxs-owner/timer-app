@@ -11,7 +11,7 @@ async function getOwnedTimer(id: string, userId: string) {
   return prisma.timer.findFirst({
     where: { id, userId },
     include: {
-      steps: { orderBy: { order: "asc" } },
+      steps: { orderBy: { position: "asc" } },
     },
   });
 }
@@ -54,12 +54,18 @@ export async function PUT(request: Request, context: RouteContext) {
         data: {
           name: parsed.data.name,
           repetitions: parsed.data.repetitions,
+          theme: parsed.data.theme,
           steps: {
-            create: steps,
+            create: steps.map((step) => ({
+              name: step.name,
+              duration: step.duration,
+              position: step.position,
+              startBeep: step.startBeep,
+            })),
           },
         },
         include: {
-          steps: { orderBy: { order: "asc" } },
+          steps: { orderBy: { position: "asc" } },
         },
       });
     });
@@ -67,6 +73,16 @@ export async function PUT(request: Request, context: RouteContext) {
     return jsonOk({ timer });
   } catch (error) {
     console.error("update timer error", error);
+    const detail =
+      error instanceof Error ? error.message : "Error desconocido";
+    if (
+      /Unknown arg|does not exist|no such column|startBeep|theme/i.test(detail)
+    ) {
+      return jsonError(
+        "Error de base de datos al reconfigurar. Reinicia el servidor o ejecuta: npx prisma db push",
+        500
+      );
+    }
     return jsonError("No se pudo reconfigurar el protocolo", 500);
   }
 }

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Navbar } from "@/components/Navbar";
-import { TimerCard } from "@/components/TimerCard";
+import { ThemeSync } from "@/components/ThemeSync";
+import { TimerArsenal } from "@/components/TimerArsenal";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
@@ -12,14 +12,14 @@ export default async function TimersPage() {
   const timers = await prisma.timer.findMany({
     where: { userId: session.id },
     include: {
-      steps: { orderBy: { order: "asc" } },
+      steps: { orderBy: { position: "asc" } },
     },
-    orderBy: { updatedAt: "desc" },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
   });
 
   return (
     <div className="min-h-screen">
-      <Navbar userName={session.name} />
+      <ThemeSync />
 
       <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
         <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -54,11 +54,7 @@ export default async function TimersPage() {
             </Link>
           </div>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2">
-            {timers.map((timer) => (
-              <TimerCard key={timer.id} timer={timer} />
-            ))}
-          </div>
+          <TimerArsenal initialTimers={timers} />
         )}
       </main>
     </div>

@@ -1,49 +1,44 @@
-import { prisma } from "@/lib/prisma";
-import {
-  createSession,
-  getUserByEmail,
-  hashPassword,
-} from "@/lib/auth";
+import { ensureAppUser } from "@/lib/auth";
 import { jsonError, jsonOk } from "@/lib/api";
+import { createClient } from "@/lib/supabase/server";
 import { registerSchema } from "@/lib/validations";
 
+/**
+ * Tras supabase.auth.signUp en el cliente, crea el User de Prisma
+ * con el mismo id que Auth.
+ */
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const parsed = registerSchema.safeParse(body);
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-    if (!parsed.success) {
-      const message = parsed.error.issues[0]?.message ?? "Datos no válidos";
-      return jsonError(message);
+    if (!user) {
+      return jsonError(
+        "Revisa tu correo para confirmar la cuenta y completar el enrolamiento",
+        401
+      );
     }
 
-    const email = parsed.data.email.toLowerCase();
-    const existing = await getUserByEmail(email);
-    if (existing) {
-      return jsonError("Ese canal de correo ya está enrolado", 409);
-    }
+    const body = await request.json().catch(() => ({}));
+    const parsed = registerSchema
+      .pick({ name: true })
+      .safeParse({
+        name:
+          typeof body === "object" && body && "name" in body
+            ? body.name
+            : user.user_metadata?.name,
+      });
 
-    const passwordHash = await hashPassword(parsed.data.password);
-    const user = await prisma.user.create({
-      data: {
-        name: parsed.data.name,
-        email,
-        passwordHash,
-      },
-    });
+    const name = parsed.success
+      ? parsed.data.name
+      : typeof user.user_metadata?.name === "string"
+        ? user.user_metadata.name
+        : undefined;
 
-    await createSession({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-    });
-
-    return jsonOk(
-      {
-        user: { id: user.id, email: user.email, name: user.name },
-      },
-      201
-    );
+    const profile = await ensureAppUser(user, name);
+    return jsonOk({ user: profile }, 201);
   } catch (error) {
     console.error("register error", error);
     return jsonError("Fallo en el reclutamiento", 500);
