@@ -4,37 +4,45 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-/**
- * Next.js no siempre inyecta env vars que solo usa @prisma/client (node_modules).
- * Hay que leer DATABASE_URL aquí, en código de la app, y pasársela al cliente.
- */
 function getDatabaseUrl() {
-  const url =
+  return (
     process.env.DATABASE_URL ||
     process.env.POSTGRES_PRISMA_URL ||
     process.env.POSTGRES_URL ||
-    process.env.DIRECT_URL;
-
-  if (!url?.trim()) {
-    throw new Error(
-      "DATABASE_URL no está definida. En Vercel: Settings → Environment Variables → DATABASE_URL y DIRECT_URL (Production + Preview)."
-    );
-  }
-
-  return url.trim();
+    process.env.DIRECT_URL
+  )?.trim();
 }
 
 function createPrismaClient() {
   const url = getDatabaseUrl();
 
+  // En `next build` a menudo no hay DATABASE_URL. No fallar el compile:
+  // Prisma exige un string en el constructor, así que usamos un placeholder
+  // que nunca se consulta. En runtime (Vercel) sí se usa process.env.DATABASE_URL.
   return new PrismaClient({
     datasources: {
-      db: { url },
+      db: {
+        url:
+          url ||
+          "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
+      },
     },
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
 }
 
-// Singleton: reutiliza el cliente en el mismo isolate (dev HMR y lambdas calientes).
-export const prisma = globalForPrisma.prisma ?? createPrismaClient();
-globalForPrisma.prisma = prisma;
+function getClient() {
+  if (!globalForPrisma.prisma) {
+    globalForPrisma.prisma = createPrismaClient();
+  }
+  return globalForPrisma.prisma;
+}
+
+/** Singleton serverless: no se instancia hasta el primer uso (evita petar el build). */
+export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+  get(_target, prop, receiver) {
+    const client = getClient();
+    const value = Reflect.get(client, prop, receiver);
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});
