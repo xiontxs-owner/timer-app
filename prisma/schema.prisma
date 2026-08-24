@@ -4,7 +4,9 @@ generator client {
 
 datasource db {
   provider  = "postgresql"
+  // Pooler transaccional (puerto 6543, ?pgbouncer=true) para queries en runtime.
   url       = env("DATABASE_URL")
+  // Conexión directa / session pooler (5432) para migraciones.
   directUrl = env("DIRECT_URL")
 }
 
